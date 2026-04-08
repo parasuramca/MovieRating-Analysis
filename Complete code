@@ -1,0 +1,124 @@
+import pandas as pd
+import numpy as np
+import requests, zipfile, io
+from sklearn.decomposition import TruncatedSVD
+from sklearn.metrics import mean_squared_error
+from scipy.sparse import csr_matrix
+
+# Step 1: Download MovieLens dataset
+print("Downloading MovieLens dataset...")
+zip_url = 'https://files.grouplens.org/datasets/movielens/ml-latest-small.zip'
+response = requests.get(zip_url)
+with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+    with z.open('ml-latest-small/ratings.csv') as ratings_file:
+        ratings = pd.read_csv(ratings_file)
+    with z.open('ml-latest-small/movies.csv') as movies_file:
+        movies = pd.read_csv(movies_file)
+print("Dataset loaded.")
+
+# Step 2: Clean and Merge
+movies.columns = movies.columns.str.strip()
+ratings.columns = ratings.columns.str.strip()
+ratings = pd.merge(ratings, movies[['movieId', 'title']], on='movieId')
+
+# Step 3: Create User-Movie Matrix
+user_movie_matrix = ratings.pivot_table(index='userId', columns='title', values='rating').fillna(0)
+
+# Step 4: Function to retrain SVD model
+def retrain_model():
+    global svd, reconstructed, svd_matrix
+    matrix = csr_matrix(user_movie_matrix.values)
+    svd = TruncatedSVD(n_components=50, random_state=42)
+    svd_matrix = svd.fit_transform(matrix)
+    reconstructed = np.dot(svd_matrix, svd.components_)
+
+# Step 5: Function to recommend movies
+def recommend_movies(user_id, top_n=5):
+    if user_id not in user_movie_matrix.index:
+        print("User ID not found.")
+        return
+    user_idx = user_movie_matrix.index.get_loc(user_id)
+    user_ratings = reconstructed[user_idx]
+    titles = user_movie_matrix.columns
+    pred_ratings = pd.DataFrame(user_ratings, index=titles, columns=['predicted_rating'])
+
+    already_rated = user_movie_matrix.loc[user_id][user_movie_matrix.loc[user_id] > 0].index
+    pred_ratings = pred_ratings[~pred_ratings.index.isin(already_rated)]
+
+    print(f"Top {top_n} Recommended Movies for User {user_id}:")
+    print(pred_ratings.sort_values(by='predicted_rating', ascending=False).head(top_n))
+
+# Initial SVD training
+retrain_model()
+
+# Step 6: Menu-Driven System
+while True:
+    print("\nMenu Options:")
+    print("1. Add New User and Ratings")
+    print("2. Delete Existing User")
+    print("3. Get Movie Recommendations")
+    print("4. Exit")
+
+    choice = input("Choose an option (1-4): ").strip()
+
+    if choice == '1':
+        new_user_id = user_movie_matrix.index.max() + 1
+        print(f"\nCreating New User with ID: {new_user_id}")
+        print("Example Movies:")
+        print(movies['title'].drop_duplicates().head(15).to_string(index=False))
+
+        new_ratings = {}
+        print("Enter ratings one by one. Type 'stop' to finish.")
+
+        while True:
+            movie_title = input("Enter movie title (or 'stop'): ").strip()
+            if movie_title.lower() == 'stop':
+                break
+            if movie_title not in user_movie_matrix.columns:
+                print("Movie not found in database. Try again.")
+                continue
+            try:
+                rating = float(input(f"Enter your rating for '{movie_title}' (0.5 to 5): "))
+                if 0.5 <= rating <= 5:
+                    new_ratings[movie_title] = rating
+                    print("Rating added.")
+                else:
+                    print("Rating must be between 0.5 and 5.")
+            except ValueError:
+                print("Invalid input. Please enter a number.")
+
+        if new_ratings:
+            new_row = pd.Series(0, index=user_movie_matrix.columns)
+            for movie, rate in new_ratings.items():
+                new_row[movie] = rate
+            user_movie_matrix.loc[new_user_id] = new_row
+            retrain_model()
+            print(f"User {new_user_id} added with {len(new_ratings)} ratings.")
+        else:
+            print("No valid ratings entered. User not added.")
+
+    elif choice == '2':
+        try:
+            del_user = int(input("Enter User ID to delete: "))
+            if del_user in user_movie_matrix.index:
+                user_movie_matrix = user_movie_matrix.drop(index=del_user)
+                retrain_model()
+                print(f"User {del_user} deleted from the database.")
+            else:
+                print("User not found.")
+        except ValueError:
+            print("Please enter a valid numeric User ID.")
+
+    elif choice == '3':
+        try:
+            user_id = int(input("Enter User ID to get recommendations: "))
+            recommend_movies(user_id)
+        except ValueError:
+            print("Invalid User ID.")
+
+    elif choice == '4':
+        print("Exiting the program. Goodbye!")
+        break
+
+    else:
+        print("Invalid option. Please choose 1 to 4.")
